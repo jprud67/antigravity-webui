@@ -23,7 +23,7 @@ interface ContextRingProps {
 
 export const ContextRing: React.FC<ContextRingProps> = ({ 
   usage, 
-  modelId = 'gemini-3.8-flash',
+  modelId = 'gemini-4-hydrogen',
   activePrompt = '',
   onNewChat,
   onCompact,

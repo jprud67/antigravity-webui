@@ -3686,21 +3686,21 @@ def test_openai_multipart_message_content():
 def test_openai_model_mapping_and_aliases():
     from app.services.agy_driver import resolve_model_and_effort
 
-    # Standard OpenAI models mapped to gemini-3.8-flash-high
+    # Standard OpenAI models mapped to flagship Gemini 4 Hydrogen model when cache is empty
     m1, e1 = resolve_model_and_effort("gpt-4", None)
-    assert m1 == "gemini-3.8-flash-high"
+    assert m1 == "gemini-4-hydrogen-high"
     assert e1 is None
 
     m2, e2 = resolve_model_and_effort("gpt-4o", "medium")
-    assert m2 == "gemini-3.8-flash-medium"
+    assert m2 == "gemini-4-hydrogen-medium"
     assert e2 is None
 
     m3, e3 = resolve_model_and_effort("o1-mini", None)
-    assert m3 == "gemini-3.8-flash-high"
+    assert m3 == "gemini-4-hydrogen-high"
     assert e3 is None
 
     m4, e4 = resolve_model_and_effort("default", None)
-    assert m4 == "gemini-3.8-flash-high"
+    assert m4 == "gemini-4-hydrogen-high"
     assert e4 is None
 
     # Claude models preserved
@@ -4411,13 +4411,13 @@ def test_agy_driver_unversioned_gemini_models():
     from app.services.agy_driver import resolve_model_and_effort
 
     m1, _ = resolve_model_and_effort("gemini", "high")
-    assert m1 == "gemini-3.8-flash-high"
+    assert m1 == "gemini-4-hydrogen-high"
 
     m2, _ = resolve_model_and_effort("gemini-flash", "low")
-    assert m2 == "gemini-3.8-flash-low"
+    assert m2 == "gemini-4-hydrogen-low"
 
-    m3, _ = resolve_model_and_effort("gemini-pro", "high")
-    assert m3 == "gemini-3.1-pro-high"
+    m3, _ = resolve_model_and_effort("gemini-pro", "xhigh")
+    assert m3 == "gemini-4-hydrogen-xhigh"
     print("✓ test_agy_driver_unversioned_gemini_models passed")
 
 
@@ -5905,20 +5905,25 @@ def test_agy_driver_resolve_external_and_unlisted_models():
 
     # ChatGPT latest alias
     m, eff = resolve_model_and_effort("chatgpt-4o-latest", None)
-    assert m == "gemini-3.8-flash-high"
+    assert m == "gemini-4-hydrogen-high"
     assert eff is None
 
     # DeepSeek reasoning/chat models
     m, eff = resolve_model_and_effort("deepseek-chat", "medium")
-    assert m == "gemini-3.8-flash-medium"
+    assert m == "gemini-4-hydrogen-medium"
     assert eff is None
 
-    # Unsupported Gemini version mapping
+    # Unsupported / legacy Gemini version mapping
     m, eff = resolve_model_and_effort("gemini-2.5-pro", "high")
-    assert m == "gemini-3.1-pro-high"
+    assert m == "gemini-4-hydrogen-high"
 
     m, eff = resolve_model_and_effort("gemini-1.5-flash", "low")
-    assert m == "gemini-3.8-flash-low"
+    assert m == "gemini-4-hydrogen-low"
+
+    # Gemini 4 Hydrogen with xhigh
+    m, eff = resolve_model_and_effort("Gemini 4 Hydrogen", "xhigh")
+    assert m == "gemini-4-hydrogen-xhigh"
+    assert eff is None
     print("✓ test_agy_driver_resolve_external_and_unlisted_models passed")
 
 

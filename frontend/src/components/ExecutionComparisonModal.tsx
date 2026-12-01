@@ -187,7 +187,7 @@ export const ExecutionComparisonModal: React.FC<ExecutionComparisonModalProps> =
                       <div className="space-y-1.5 mb-3.5">
                         <div className="flex items-center justify-between text-xs p-2 rounded-xl bg-zinc-900/90 border border-zinc-800/80">
                           <span className="text-zinc-500">Modèle</span>
-                          <span className="font-medium text-zinc-200">{ag.model || 'Gemini 3.8 Flash (Low)'}</span>
+                          <span className="font-medium text-zinc-200">{ag.model || 'Gemini 4 Hydrogen (Low)'}</span>
                         </div>
 
                         {ag.worktree_branch && (

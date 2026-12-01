@@ -21,11 +21,10 @@ interface ForkAgentModalProps {
 }
 
 const AVAILABLE_MODELS = [
-  { id: 'Gemini 3.8 Flash (Low)', label: 'Gemini 3.8 Flash (Low)', tier: 'Économe' },
-  { id: 'Gemini 3.8 Flash (Medium)', label: 'Gemini 3.8 Flash (Medium)', tier: 'Équilibré' },
-  { id: 'Gemini 3.8 Flash (High)', label: 'Gemini 3.8 Flash (High)', tier: 'Raisonnement' },
-  { id: 'Claude 3.7 Sonnet', label: 'Claude 3.7 Sonnet', tier: 'Avancé' },
-  { id: 'GPT-4o', label: 'GPT-4o', tier: 'Polyvalent' },
+  { id: 'Gemini 4 Hydrogen (Low)', label: 'Gemini 4 Hydrogen (Low)', tier: 'Économe' },
+  { id: 'Gemini 4 Hydrogen (Medium)', label: 'Gemini 4 Hydrogen (Medium)', tier: 'Équilibré' },
+  { id: 'Gemini 4 Hydrogen (High)', label: 'Gemini 4 Hydrogen (High)', tier: 'Raisonnement' },
+  { id: 'Gemini 4 Hydrogen (XHigh)', label: 'Gemini 4 Hydrogen (XHigh)', tier: 'Expert' },
 ];
 
 export const ForkAgentModal: React.FC<ForkAgentModalProps> = ({
@@ -38,7 +37,7 @@ export const ForkAgentModal: React.FC<ForkAgentModalProps> = ({
   const { t } = useI18n();
 
   const [directives, setDirectives] = useState('');
-  const [selectedModel, setSelectedModel] = useState('Gemini 3.8 Flash (Low)');
+  const [selectedModel, setSelectedModel] = useState('Gemini 4 Hydrogen (Low)');
   const [branchName, setBranchName] = useState('');
   const [createWorktree, setCreateWorktree] = useState(true);
   const [submitting, setSubmitting] = useState(false);

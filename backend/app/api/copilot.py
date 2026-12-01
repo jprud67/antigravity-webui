@@ -33,7 +33,7 @@ class InlineSuggestResponse(BaseModel):
     suggestion: str
     cached: bool = False
     latency_ms: float = 0.0
-    model: str = "gemini-3.8-flash"
+    model: str = "gemini-4-hydrogen"
 
 
 class CopilotActionRequest(BaseModel):
@@ -207,7 +207,7 @@ async def get_copilot_status(_auth=Depends(require_auth)):
 
     return CopilotStatusResponse(
         available=bool(account) if account is not None else True,
-        default_model="gemini-3.8-flash",
+        default_model="gemini-4-hydrogen",
         cached_items=cached_count
     )
 
@@ -227,7 +227,7 @@ async def inline_suggest(payload: InlineSuggestRequest, _auth=Depends(require_au
             suggestion="",
             cached=False,
             latency_ms=0.0,
-            model="gemini-3.8-flash"
+            model="gemini-4-hydrogen"
         )
 
     cache_key = _make_cache_key(prefix, suffix, language)
@@ -238,7 +238,7 @@ async def inline_suggest(payload: InlineSuggestRequest, _auth=Depends(require_au
             suggestion=cached_val,
             cached=True,
             latency_ms=0.1,
-            model="gemini-3.8-flash"
+            model="gemini-4-hydrogen"
         )
 
     t0 = time.perf_counter()
@@ -266,7 +266,7 @@ async def inline_suggest(payload: InlineSuggestRequest, _auth=Depends(require_au
         suggestion=cleaned_completion,
         cached=False,
         latency_ms=elapsed_ms,
-        model="gemini-3.8-flash"
+        model="gemini-4-hydrogen"
     )
 
 

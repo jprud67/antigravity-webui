@@ -149,7 +149,7 @@ def _extract_message_content(content: Any) -> str:
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "gemini-3.8-flash"
+    model: str = "gemini-4-hydrogen"
     messages: list[ChatMessage] = Field(default_factory=list)
     stream: bool = False
     temperature: float | None = None

@@ -21,6 +21,18 @@ STDIN_PROMPT_THRESHOLD = 100_000
 
 DEFAULT_MODEL_FAMILIES: list[dict[str, Any]] = [
     {
+        "id": "gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen",
+        "default_effort": "low",
+        "supported_efforts": ["xhigh", "high", "medium", "low"],
+        "variants": {
+            "xhigh": "gemini-4-hydrogen-xhigh",
+            "high": "gemini-4-hydrogen-high",
+            "medium": "gemini-4-hydrogen-medium",
+            "low": "gemini-4-hydrogen-low",
+        },
+    },
+    {
         "id": "gemini-3.8-flash",
         "name": "Gemini 3.8 Flash",
         "default_effort": "low",
@@ -86,37 +98,90 @@ DEFAULT_MODEL_FAMILIES: list[dict[str, Any]] = [
     },
 ]
 
+EFFORT_ORDER = ("xhigh", "max", "high", "medium", "low")
+_EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low")
+_EFFORT_LABELS = (" (XHigh)", " (Max)", " (High)", " (Medium)", " (Low)", " (Thinking)")
+
+
+def _slugify_model_name(value: str) -> str:
+    cleaned = re.sub(r"[()]+", " ", value.strip().lower())
+    cleaned = re.sub(r"[\s_]+", "-", cleaned)
+    return re.sub(r"-{2,}", "-", cleaned).strip("-")
+
+
+def _strip_effort_suffix(norm: str) -> tuple[str, str | None]:
+    for sfx in _EFFORT_SUFFIXES:
+        if norm.endswith(sfx):
+            return norm[: -len(sfx)], sfx[1:]
+    return norm, None
+
+
+def _pick_closest_variant(family: dict[str, Any], desired_effort: str | None) -> str | None:
+    variants = family.get("variants") or {}
+    if not variants:
+        return family.get("id")
+    if "default" in variants and len(variants) == 1:
+        return variants["default"]
+
+    eff = desired_effort.lower().strip() if desired_effort else None
+    if eff and eff in variants:
+        return variants[eff]
+
+    fallback_prefs: dict[str, tuple[str, ...]] = {
+        "max": ("max", "xhigh", "high", "medium", "low", "default"),
+        "xhigh": ("xhigh", "max", "high", "medium", "low", "default"),
+        "high": ("high", "xhigh", "max", "medium", "low", "default"),
+        "medium": ("medium", "high", "low", "xhigh", "max", "default"),
+        "low": ("low", "medium", "high", "xhigh", "max", "default"),
+    }
+    if eff and eff in fallback_prefs:
+        for cand in fallback_prefs[eff]:
+            if cand in variants:
+                return variants[cand]
+
+    default_eff = family.get("default_effort")
+    if default_eff and default_eff in variants:
+        return variants[default_eff]
+    for cand in ("low", "medium", "high", "xhigh", "max", "default"):
+        if cand in variants:
+            return variants[cand]
+    return next(iter(variants.values()), family.get("id"))
+
+
 def parse_model_metadata(m_id: str, m_name: str) -> dict[str, Any]:
     effort = None
     family_id = m_id
-    for sfx in ['-high', '-medium', '-low']:
-        if m_id.endswith(sfx):
+    lower_id = m_id.lower()
+    for sfx in _EFFORT_SUFFIXES:
+        if lower_id.endswith(sfx):
             effort = sfx[1:]
-            family_id = m_id[:-len(sfx)]
-            break
-    
-    family_name = m_name
-    for sfx_label in [' (High)', ' (Medium)', ' (Low)', ' (Thinking)']:
-        if family_name.endswith(sfx_label):
-            family_name = family_name[:-len(sfx_label)]
+            family_id = m_id[: -len(sfx)]
             break
 
-    if 'claude' in m_id.lower():
-        supported_efforts = []
-    elif 'gemini-3.1-pro' in m_id.lower():
-        supported_efforts = ['high', 'low']
-    elif 'gpt-oss' in m_id.lower():
-        supported_efforts = ['medium']
+    family_name = m_name
+    for sfx_label in _EFFORT_LABELS:
+        if family_name.lower().endswith(sfx_label.lower()):
+            family_name = family_name[: -len(sfx_label)]
+            break
+
+    if "claude" in lower_id:
+        supported_efforts: list[str] = []
+    elif "gemini-3.1-pro" in lower_id:
+        supported_efforts = ["high", "low"]
+    elif "gpt-oss" in lower_id:
+        supported_efforts = ["medium"]
+    elif "gemini-4-hydrogen" in lower_id or effort in ("xhigh", "max"):
+        supported_efforts = ["xhigh", "high", "medium", "low"]
     else:
-        supported_efforts = ['high', 'medium', 'low']
+        supported_efforts = ["high", "medium", "low"]
 
     return {
-        'id': m_id,
-        'name': m_name,
-        'family_id': family_id,
-        'family_name': family_name,
-        'effort': effort,
-        'supported_efforts': supported_efforts
+        "id": m_id,
+        "name": m_name,
+        "family_id": family_id,
+        "family_name": family_name,
+        "effort": effort,
+        "supported_efforts": supported_efforts,
     }
 
 async def get_available_models() -> list[dict[str, Any]]:
@@ -189,8 +254,8 @@ async def get_model_families() -> list[dict[str, Any]]:
                 families[fid] = {
                     'id': fid,
                     'name': meta['family_name'],
-                    'default_effort': 'low' if 'low' in meta['supported_efforts'] else ('medium' if 'medium' in meta['supported_efforts'] else (meta['effort'] or 'low')),
-                    'supported_efforts': meta['supported_efforts'],
+                    'default_effort': None,
+                    'supported_efforts': [],
                     'variants': {}
                 }
             if meta['effort']:
@@ -198,11 +263,35 @@ async def get_model_families() -> list[dict[str, Any]]:
             else:
                 families[fid]['variants']['default'] = meta['id']
 
+        for fam in families.values():
+            raw_efforts = [k for k in fam['variants'] if k != 'default']
+            ordered_efforts = [e for e in EFFORT_ORDER if e in raw_efforts]
+            extra_efforts = sorted(e for e in raw_efforts if e not in EFFORT_ORDER)
+            supported = ordered_efforts + extra_efforts
+            fam['supported_efforts'] = supported
+            if supported:
+                fam['default_effort'] = (
+                    'low' if 'low' in supported
+                    else ('medium' if 'medium' in supported
+                          else ('high' if 'high' in supported else supported[0]))
+                )
+            else:
+                fam['default_effort'] = None
+
         result = list(families.values())
+        if not result:
+            if _models_cache["data"] is not None:
+                return _models_cache["data"]
+            return DEFAULT_MODEL_FAMILIES
         _models_cache = {"data": result, "timestamp": now}
         return result
 
-def resolve_model_and_effort(model: str | None, effort: str | None) -> tuple[str | None, str | None]:
+
+def resolve_model_and_effort(
+    model: str | None,
+    effort: str | None,
+    families: list[dict[str, Any]] | None = None,
+) -> tuple[str | None, str | None]:
     """
     Safely reconciles model and effort parameters for agy CLI.
     Prevents CLI errors like 'invalid model selection' or 'model conflicts with --effort'.
@@ -213,24 +302,74 @@ def resolve_model_and_effort(model: str | None, effort: str | None) -> tuple[str
         return None, eff_clean
 
     raw = model.strip()
-    norm = raw.lower().replace(" ", "-").replace("(", "").replace(")", "").strip()
+    norm = _slugify_model_name(raw)
+    base_norm, model_suffix = _strip_effort_suffix(norm)
+    eff_clean = effort.strip().lower() if (effort and effort.strip()) else None
+    target_eff = eff_clean or model_suffix
 
-    # Claude models do NOT accept --effort flag and must not have -high/-medium/-low suffix
+    active_families = families if families is not None else _models_cache.get("data")
+
+    def _default_gemini_variant(desired_eff: str | None) -> tuple[str, None]:
+        if active_families:
+            gemini_fam = next(
+                (f for f in active_families if "gemini" in (f.get("id") or "").lower()),
+                active_families[0],
+            )
+            chosen = _pick_closest_variant(
+                gemini_fam,
+                desired_eff or gemini_fam.get("default_effort") or "high",
+            )
+            return chosen or gemini_fam["id"], None
+        eff = desired_eff if desired_eff in EFFORT_ORDER else "high"
+        return f"gemini-4-hydrogen-{eff}", None
+
+    # 1. Exact or family-level match against active/cached CLI model families
+    if active_families:
+        raw_lower = raw.lower()
+        # 1a. Exact variant match
+        for fam in active_families:
+            variants = fam.get("variants") or {}
+            for variant_id in variants.values():
+                if not variant_id:
+                    continue
+                v_lower = variant_id.lower()
+                if raw_lower == v_lower or norm == v_lower:
+                    if eff_clean and eff_clean != model_suffix:
+                        return (_pick_closest_variant(fam, eff_clean) or variant_id), None
+                    return variant_id, None
+
+        # 1b. Family ID or display name match (e.g. "Gemini 4 Hydrogen" or "gemini-4-hydrogen")
+        for fam in active_families:
+            fid_lower = (fam.get("id") or "").lower()
+            fname_slug = _slugify_model_name(fam.get("name") or "")
+            fname_lower = (fam.get("name") or "").strip().lower()
+            if (
+                base_norm in (fid_lower, fname_slug)
+                or norm in (fid_lower, fname_slug)
+                or raw_lower == fname_lower
+            ):
+                return (_pick_closest_variant(fam, target_eff) or fam["id"]), None
+
+    # 2. Claude models do NOT accept --effort flag and must not have effort suffix
     if "claude" in norm:
-        for sfx in ["-high", "-medium", "-low", "-thinking"]:
-            norm = norm.removesuffix(sfx)
-        if "opus" in norm:
+        if active_families and not any("claude" in (f.get("id") or "").lower() for f in active_families):
+            return _default_gemini_variant(target_eff or "high")
+        claude_norm = norm
+        for sfx in ["-xhigh", "-max", "-high", "-medium", "-low", "-thinking"]:
+            claude_norm = claude_norm.removesuffix(sfx)
+        if "opus" in claude_norm:
             return "claude-opus-4-6-thinking", None
-        if "sonnet" in norm:
+        if "sonnet" in claude_norm:
             return "claude-sonnet-4-6", None
         return raw, None
 
-    # GPT-OSS only supports medium
+    # 3. GPT-OSS only supports medium
     if "gpt-oss" in norm:
+        if active_families and not any("gpt-oss" in (f.get("id") or "").lower() for f in active_families):
+            return _default_gemini_variant(target_eff or "high")
         return "gpt-oss-120b-medium", None
 
-    # Generic / OpenAI model slugs (used by Cursor, LiteLLM, Continue, OpenAI SDKs)
-    # Map to flagship Antigravity model
+    # 4. Generic / OpenAI / External model slugs (Cursor, LiteLLM, Continue, OpenAI SDKs)
     openai_generic_models = {
         "default", "auto",
         "gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo",
@@ -241,66 +380,22 @@ def resolve_model_and_effort(model: str | None, effort: str | None) -> tuple[str
         norm in openai_generic_models
         or (norm.startswith("gpt-") and "oss" not in norm)
         or norm.startswith(("chatgpt", "text-davinci"))
+        or any(prefix in norm for prefix in ["deepseek", "llama", "qwen", "mistral"])
     ):
-        eff_clean = effort.strip().lower() if (effort and effort.strip()) else "high"
-        if eff_clean not in ["high", "medium", "low"]:
-            eff_clean = "high"
-        return f"gemini-3.8-flash-{eff_clean}", None
+        return _default_gemini_variant(target_eff or "high")
 
-    # External unknown models sent through OpenAI compatibility layer (DeepSeek, Llama, Mistral, Qwen)
-    if any(prefix in norm for prefix in ["deepseek", "llama", "qwen", "mistral"]):
-        eff_clean = effort.strip().lower() if (effort and effort.strip()) else "high"
-        if eff_clean not in ["high", "medium", "low"]:
-            eff_clean = "high"
-        return f"gemini-3.8-flash-{eff_clean}", None
+    # 5. Gemini models (explicit Gemini 4 Hydrogen or legacy/unlisted Gemini versions)
+    if "gemini" in norm or "hydrogen" in norm:
+        if ("hydrogen" in norm or "gemini-4" in norm) and not active_families:
+            eff = target_eff if target_eff in EFFORT_ORDER else "high"
+            return f"gemini-4-hydrogen-{eff}", None
+        return _default_gemini_variant(target_eff or "high")
 
-    # Extract any existing suffix
-    model_suffix = None
-    for sfx in ["-high", "-medium", "-low"]:
-        if norm.endswith(sfx):
-            model_suffix = sfx[1:]
-            norm = norm[:-len(sfx)]
-            break
-
-    eff = (effort or model_suffix or "high").lower().strip()
-
-    if "gemini" in norm:
-        if "3.1" in norm and "pro" in norm:
-            if eff not in ["high", "low"]:
-                eff = "high"
-            return f"gemini-3.1-pro-{eff}", None
-
-        # Determine version: 3.6, 3.7, 3.8 (or future)
-        if eff not in ["high", "medium", "low"]:
-            eff = "high"
-
-        if "flash-lite" in norm or "flash_lite" in norm or "lite" in norm:
-            tier = "flash-lite"
-        elif "pro" in norm:
-            tier = "pro"
-        else:
-            tier = "flash"
-
-        m_ver = re.search(r"(\d+\.\d+)", norm)
-        if m_ver:
-            ver = m_ver.group(1)
-            # Normalize legacy / unlisted versions to supported agy models
-            if tier == "pro" and ver != "3.1":
-                ver = "3.1"
-            elif tier != "pro" and ver not in ["3.8", "3.7", "3.6"]:
-                ver = "3.8"
-            return f"gemini-{ver}-{tier}-{eff}", None
-        else:
-            default_ver = "3.1" if tier == "pro" else "3.8"
-            return f"gemini-{default_ver}-{tier}-{eff}", None
-
-    # For other models, use explicit effort if provided, otherwise preserve original suffix if it existed
-    target_eff = effort or model_suffix
+    # 6. Custom / unknown models: preserve raw identifier (may be configured in settings)
     if target_eff:
-        eff_clean = target_eff.lower().strip()
         if model_suffix:
-            return f"{norm}-{eff_clean}", None
-        return raw, eff_clean
+            return f"{base_norm}-{target_eff}", None
+        return raw, target_eff
     return raw, None
 
 async def stream_turn(

@@ -41,7 +41,7 @@ const PluginCatalogModal = lazy(() => import('./components/PluginCatalogModal'))
 const SDKPortalModal = lazy(() => import('./components/SDKPortalModal'));
 
 import type { TokenUsageData } from './components/ContextRing';
-import type { Conversation, ChatMessage, ModelOption, BookmarkItem, MonacoStudioConfig, AppSettings, ProgressCardData, PresenceParticipant } from './types';
+import type { Conversation, ChatMessage, ModelOption, EffortLevel, BookmarkItem, MonacoStudioConfig, AppSettings, ProgressCardData, PresenceParticipant } from './types';
 import { parseStepsToMessages, cleanUserPrompt } from './utils/transcriptParser';
 import { 
   fetchConversations, 
@@ -222,8 +222,8 @@ export function App() {
   const [metaTargetConversation, setMetaTargetConversation] = useState<Conversation | null>(null);
 
   const [models, setModels] = useState<ModelOption[]>([]);
-  const [selectedModel, setSelectedModel] = useState('gemini-3.8-flash');
-  const [selectedEffort, setSelectedEffort] = useState<'low' | 'medium' | 'high'>('low');
+  const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
+  const [selectedEffort, setSelectedEffort] = useState<EffortLevel>('low');
   const [quickPrompt, setQuickPrompt] = useState('');
 
   // Memoized prompt history of active discussion for terminal-like navigation
@@ -591,16 +591,25 @@ export function App() {
         );
         if (found) {
           setSelectedModel(found.id);
-          if (settings.effort && ['low', 'medium', 'high'].includes(settings.effort)) {
-            setSelectedEffort(settings.effort as any);
+          if (settings.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(settings.effort)) {
+            const validEfforts = found.supported_efforts || [];
+            if (validEfforts.length === 0 || validEfforts.includes(settings.effort)) {
+              setSelectedEffort(settings.effort as EffortLevel);
+            } else {
+              setSelectedEffort((found.default_effort as EffortLevel) || (validEfforts[0] as EffortLevel) || 'medium');
+            }
           } else {
             const lowerModel = settings.model.toLowerCase();
-            if (lowerModel.includes('low')) {
+            if (lowerModel.includes('xhigh')) {
+              setSelectedEffort('xhigh');
+            } else if (lowerModel.includes('low')) {
               setSelectedEffort('low');
             } else if (lowerModel.includes('medium') || lowerModel.includes('med')) {
               setSelectedEffort('medium');
+            } else if (lowerModel.includes('high')) {
+              setSelectedEffort('high');
             } else {
-              setSelectedEffort((found.default_effort as any) || 'medium');
+              setSelectedEffort((found.default_effort as EffortLevel) || 'medium');
             }
           }
         } else {
@@ -1454,7 +1463,7 @@ export function App() {
     }
   };
 
-  const handleSelectEffort = (newEffort: 'low' | 'medium' | 'high') => {
+  const handleSelectEffort = (newEffort: EffortLevel) => {
     setSelectedEffort(newEffort);
     const currentModelObj = models.find((m) => m.id === selectedModel) ||
       models.find((m) => selectedModel.startsWith(m.id)) ||
@@ -1472,8 +1481,14 @@ export function App() {
     }
   };
 
-  const handleModelSavedFromSettings = (newModelId: string) => {
-    handleSelectModel(newModelId);
+  const handleModelSavedFromSettings = (newModelId: string, newEffort?: EffortLevel) => {
+    setSelectedModel(newModelId);
+    const found = models.find((m) => m.id === newModelId);
+    if (newEffort && (!found?.supported_efforts?.length || found.supported_efforts.includes(newEffort))) {
+      setSelectedEffort(newEffort);
+    } else if (found?.supported_efforts?.length && !found.supported_efforts.includes(selectedEffort)) {
+      setSelectedEffort((found.default_effort as EffortLevel) || (found.supported_efforts[0] as EffortLevel));
+    }
   };
 
   const handleInsertPath = (pathWithPrefix: string) => {
@@ -2049,7 +2064,7 @@ export function App() {
   const currentModelObj = models.find((m) => m.id === selectedModel) ||
     models.find((m) => selectedModel.startsWith(m.id)) ||
     models[0];
-  const displayModelName = currentModelObj ? currentModelObj.name : 'Gemini 3.8 Flash';
+  const displayModelName = currentModelObj ? currentModelObj.name : 'Gemini 4 Hydrogen';
   const displayEffort = currentModelObj && currentModelObj.supported_efforts?.length > 0 ? selectedEffort : undefined;
 
   const stableOpenCrons = useCallback(() => setIsCronModalOpen(true), []);

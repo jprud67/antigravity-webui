@@ -434,8 +434,8 @@ export const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: '/reasoning',
     descKey: 'cmd_desc_reasoning',
-    desc: 'Régler le niveau d\'effort de réflexion (low, medium, high)',
-    arg: 'low|medium|high',
+    desc: 'Régler le niveau d\'effort de réflexion (low, medium, high, xhigh)',
+    arg: 'low|medium|high|xhigh',
     category: 'system',
     icon: SlidersHorizontal,
     color: 'text-indigo-400',

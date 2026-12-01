@@ -171,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onTogglePin,
   onEditSessionMeta,
   currentWorkspace,
-  activeModel = 'Gemini 3.8 Flash',
+  activeModel = 'Gemini 4 Hydrogen',
   activeEffort,
   onSearchQuery,
   activeGoogleAccount,

@@ -170,7 +170,12 @@ async def run_agy_task(
         if valid_skills:
             skills_prefix = f"[Active skills: {', '.join(valid_skills)}]\n"
             effective_prompt = f"{skills_prefix}{prompt}"
-    cmd = [AGY_BIN, "--dangerously-skip-permissions", "--print-timeout", "20m"]
+    cmd = [
+        AGY_BIN,
+        "--dangerously-skip-permissions",
+        "--print-timeout",
+        f"{timeout}s" if (timeout and timeout > 0) else "0",
+    ]
     resolved_model, resolved_effort = resolve_model_and_effort(model, effort)
     if resolved_model and resolved_model.strip():
         cmd.extend(["--model", resolved_model.strip()])
@@ -273,7 +278,10 @@ async def run_agy_task(
     timed_out = False
     try:
         try:
-            await asyncio.wait_for(proc.wait(), timeout=timeout)
+            if timeout and timeout > 0:
+                await asyncio.wait_for(proc.wait(), timeout=timeout)
+            else:
+                await proc.wait()
         except TimeoutError:
             timed_out = True
             await terminate_process_group_async(proc, grace=2.0)
@@ -315,7 +323,7 @@ async def run_agy_task(
     if quota_seen["line"]:
         err = (err + "\n" if err else "") + f"[quota] {quota_seen['line']}"
     if timed_out:
-        err = (err + "\n" if err else "") + f"[timeout] Tâche interrompue après {timeout}s"
+        err = (err + "\n" if err else "") + f"[timeout] Tâche interrompue après {timeout}s (dépassement du temps limite alloué au cycle)"
 
     code = proc.returncode if proc.returncode is not None else -1
     return out, err, code
@@ -349,15 +357,29 @@ async def run_job_with_failover(job: dict[str, Any]) -> dict[str, Any]:
     initial_target_model = model
     initial_target_effort = effort
     model_switched_on_current_account = False
+
+    raw_timeout = job.get("timeout") or job.get("timeout_seconds")
+    if raw_timeout is None:
+        effective_timeout = 0 if job.get("continuous_mode") else JOB_TIMEOUT_SECONDS
+    else:
+        try:
+            effective_timeout = int(raw_timeout)
+        except Exception:
+            effective_timeout = JOB_TIMEOUT_SECONDS
     
     while attempts < MAX_TASK_FAILOVER:
         attempts += 1
+        try:
+            await get_model_families()
+        except Exception as mf_err:
+            logger.debug(f"[Cron] Could not warm model families cache: {mf_err}")
         try:
             out, err, code = await run_agy_task(
                 prompt,
                 skills=skills,
                 model=model,
                 effort=effort,
+                timeout=effective_timeout,
                 job_id=job.get("id"),
                 workspace=workspace,
             )
@@ -606,7 +628,8 @@ async def _execute_job(job: dict[str, Any]) -> None:
                 f"4. Fournis en fin de réponse un bloc clair [ROADMAP_UPDATE] résumant l'avancement et la suite.\n"
                 f"5. RÈGLE STRICTE UI / UX PROFESSIONNELLE : L'interface utilisateur est destinée aux utilisateurs finaux de l'application. Ne JAMAIS écrire, coder ou afficher de numéros de phase, jalons ou termes de feuille de route interne ('Phase XX', 'Jalon YY', 'Sprint ZZ', 'Roadmap') dans l'interface utilisateur (titres, sous-titres, badges, boutons, menus, cartes, alertes ou notifications). Utiliser exclusivement des intitulés métiers clairs, professionnels et axés sur la valeur produit.\n"
                 f"6. RÈGLE STRICTE DONNÉES RÉELLES (AUCUNE SIMULATION) : L'utilisateur refuse expressément les données de simulation ou synthétisées. Ne JAMAIS créer de faux modes de simulation, boutons 'Simuler', badges 'Données Synthétisées/Mode Démo' ou jeux de données artificiels. Brancher systématiquement les fonctionnalités sur les données réelles existantes en base, et si aucune donnée n'existe encore, afficher un écran vide (empty state) soigné invitant à une action concrète.\n"
-                f"7. RÈGLE STRICTE VÉRIFICATION GITHUB ACTIONS & CI : Avant tout commit/push et immédiatement après chaque push, vérifier impérativement la conformité CI et les workflows GitHub Actions. Pour tout projet PHP/Symfony : à chaque modification de composer.json ou bump de version, exécuter systématiquement 'COMPOSER_ALLOW_SUPERUSER=1 composer update --lock --no-install' et commiter impérativement composer.lock synchronisé avec composer.json ; valider impérativement avec 'COMPOSER_ALLOW_SUPERUSER=1 composer validate' (exit code 0 requis). Valider également localement les tests PHPUnit et la compilation frontend ('npm run build'). Interroger systématiquement le statut des workflows GitHub Actions du commit (via API curl 'https://api.github.com/repos/{{owner}}/{{repo}}/actions/runs?per_page=3' ou gh run). Si des checks échouent ou sont ignorés (ex: 'Some checks were not successful - 2 failing and 1 skipped checks'), stopper immédiatement toute autre tâche, diagnostiquer la cause racine, la corriger sans délai et repousser jusqu'à validation 100% au vert de la CI GitHub Actions.\n\n"
+                f"7. RÈGLE STRICTE VÉRIFICATION GITHUB ACTIONS & CI : Avant tout commit/push et immédiatement après chaque push, vérifier impérativement la conformité CI et les workflows GitHub Actions (via API curl 'https://api.github.com/repos/{{owner}}/{{repo}}/actions/runs?per_page=3' ou gh run). Si des checks échouent ou sont ignorés (ex: 'Some checks were not successful - 2 failing and 1 skipped checks'), stopper immédiatement toute autre tâche, diagnostiquer la cause racine, la corriger sans délai et repousser jusqu'à validation 100% au vert de la CI GitHub Actions.\n"
+                f"8. RÈGLE STRICTE ROTATION DES CONVERSATIONS AUTONOMES (MAX 5) : Les conversations de cycles autonomes dont le nom commence par 'Cycle #' sont limitées à 5 au maximum. Au-delà de 5, le système purge automatiquement les plus anciennes pour préserver la clarté de la barre latérale.\n\n"
                 f"--- MISSION PRINCIPALE ---\n"
                 f"{base_prompt}"
             )
@@ -620,10 +643,34 @@ async def _execute_job(job: dict[str, Any]) -> None:
         start_dt = datetime.fromtimestamp(started, tz=UTC)
 
         output_str = result.get("output") or ""
+        res_status = result.get("status", "failed")
+
         # Extraire le résumé du roadmap / critique pour le cycle suivant
         if is_continuous:
             if "[ROADMAP_UPDATE]" in output_str:
                 last_output_summary = output_str.split("[ROADMAP_UPDATE]")[-1].strip()[:2000]
+            elif res_status in ("timeout", "interrupted", "failed"):
+                # RÈGLE VITALE ANTI-AMNÉSIE : Ne JAMAIS effacer la roadmap précédente lors d'un échec ou timeout.
+                # Extraire les dernières traces utiles de l'exécution pour le diagnostic post-mortem.
+                recent_traces = [line for line in output_str.splitlines() if line.strip()]
+                trace_summary = "\n".join(recent_traces[-12:]) if recent_traces else "Processus interrompu sans trace terminal récente."
+
+                prev_roadmap = str(job.get("roadmap_summary") or "").strip()
+                if not prev_roadmap or "[ALERTE POST-MORTEM]" in prev_roadmap:
+                    prev_roadmap = prev_roadmap or "Démarrage / reprise du chantier."
+
+                last_output_summary = (
+                    f"⚠️ [ALERTE POST-MORTEM - ÉCHEC DU CYCLE #{cycle} ({res_status.upper()})]\n"
+                    f"Durée: {duration}s. Le cycle a été coupé avant d'avoir pu émettre son [ROADMAP_UPDATE].\n"
+                    f"Dernière trace terminal capturée avant la coupure :\n```\n{trace_summary}\n```\n"
+                    f"PROTOCOLE DE DÉMINAGE IMMÉDIAT :\n"
+                    f"1. Nettoyer les verrous et résidus ('rm -f .git/index.lock', 'rm -f target/.rustc_info.json').\n"
+                    f"2. Inspecter 'git status' et 'git diff' pour réparer tout fichier tronqué ou incomplet.\n"
+                    f"3. Interdiction formelle de relancer la même commande lourde ou bloquante.\n"
+                    f"4. Encapsuler TOUTE commande sous 'timeout 60s'.\n\n"
+                    f"--- FEUILLE DE ROUTE PRÉCÉDENTE PRÉSERVÉE ---\n"
+                    f"{prev_roadmap}"
+                )[:3000]
             else:
                 last_output_summary = output_str.strip()[-2000:]
 
@@ -680,6 +727,43 @@ async def _execute_job(job: dict[str, Any]) -> None:
             update_jobs(_update_result)
 
         logger.info(f"[Cron] Job « {name} » cycle {cycle} terminé: {result.get('status', 'unknown')} ({duration}s).")
+
+        # Gestion intelligente du cache de compilation (purge si > 3 Go pour préserver le cache incrémental rapide)
+        ws_path = job.get("workspace")
+        if ws_path:
+            target_dir = Path(ws_path) / "target"
+            if target_dir.exists() and target_dir.is_dir():
+                try:
+                    import shutil
+                    total_bytes = sum(f.stat().st_size for f in target_dir.rglob('*') if f.is_file())
+                    if total_bytes > 3 * 1024 * 1024 * 1024:  # > 3 Go
+                        shutil.rmtree(target_dir, ignore_errors=True)
+                        logger.info(f"[Cron] Espace disque libéré : {target_dir} purgé (> 3 Go).")
+                except Exception as cleanup_err:
+                    logger.warning(f"[Cron] Erreur lors de l'inspection de {target_dir}: {cleanup_err}")
+
+        # Nettoyage systématique des artefacts temporaires dans /tmp
+        try:
+            import glob
+            import os
+            import shutil
+
+            for p in glob.glob("/tmp/ifa_*") + glob.glob("/tmp/kori_*") + glob.glob("/tmp/test_*"):
+                if os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                elif os.path.isfile(p):
+                    os.remove(p)
+        except Exception:
+            pass
+
+        # Nettoyage automatique des anciennes conversations de cycles (max 20 sessions 'Cycle #')
+        try:
+            from app.services.storage import prune_autonomous_cycle_conversations
+            pruned_cycles = prune_autonomous_cycle_conversations(max_keep=5)
+            if pruned_cycles > 0:
+                logger.info(f"[Cron] Purge conversations: {pruned_cycles} ancienne(s) session(s) 'Cycle #' supprimée(s).")
+        except Exception as prune_err:
+            logger.warning(f"[Cron] Erreur lors de la rotation des conversations: {prune_err}")
 
         if not is_continuous or not should_continue:
             break
@@ -902,6 +986,13 @@ async def cron_ticker_loop() -> None:
             try:
                 write_heartbeat()
                 await tick_once()
+                try:
+                    from app.services.storage import (
+                        prune_autonomous_cycle_conversations,
+                    )
+                    prune_autonomous_cycle_conversations(max_keep=5)
+                except Exception:
+                    pass
             except Exception as e:
                 logger.error(f"Cron ticker: erreur de tick: {e}", exc_info=True)
             await asyncio.sleep(TICK_SECONDS)

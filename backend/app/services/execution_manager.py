@@ -517,6 +517,11 @@ class ExecutionSession:
                         except Exception as cp_err:
                             logger.debug(f"Context budget manager error: {cp_err}")
 
+                    try:
+                        await get_model_families()
+                    except Exception as mf_err:
+                        logger.debug(f"Could not warm model families cache: {mf_err}")
+
                     logger.info(f"[Session {active_cid}] Starting turn in background (attempt {attempt}, model={current_model}, effort={current_effort})...")
                     async for event in stream_turn(
                         prompt=prompt,

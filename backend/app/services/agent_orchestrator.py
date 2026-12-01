@@ -544,7 +544,7 @@ def fork_agent_node(req: ForkAgentRequest) -> ForkAgentResponse:
         "forked_agent_id": forked_id,
         "parent_agent_id": clean_pid,
         "conversation_id": clean_cid,
-        "model": req.model or "Gemini 3.8 Flash (Low)",
+        "model": req.model or "Gemini 4 Hydrogen (Low)",
         "directives": req.directives or "",
         "branch_name": branch,
         "worktree_path": worktree_path,

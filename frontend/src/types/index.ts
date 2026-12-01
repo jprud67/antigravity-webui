@@ -64,6 +64,8 @@ export interface ArtifactItem {
   last_modified: string;
 }
 
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 export interface ModelOption {
   id: string;
   name: string;

@@ -566,12 +566,19 @@ def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
                 rows.extend(cursor.fetchall())
 
         result = []
+        cycle_count = 0
         for r in rows:
             cid = r["conversation_id"]
             if cid in deleted_ids:
                 continue
             meta = all_meta.get(cid, {})
-            result.append(_build_conversation_dict(r, meta))
+            conv_dict = _build_conversation_dict(r, meta)
+            title = conv_dict.get("title") or ""
+            if title.startswith("Cycle #"):
+                cycle_count += 1
+                if cycle_count > 5:
+                    continue
+            result.append(conv_dict)
 
 
         # Sort pinned conversations first, then by last_modified_time descending (newest first)
@@ -2086,6 +2093,72 @@ def delete_conversation(conversation_id: str) -> bool:
         logger.debug(f"Error deleting progress card: {e}")
     _notify_conversations_changed()
     return True
+
+def prune_autonomous_cycle_conversations(max_keep: int = 5) -> int:
+    """Conserve au maximum `max_keep` conversations 'Cycle #...' les plus récentes et supprime les plus anciennes."""
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT conversation_id, title, status, last_modified_time 
+            FROM conversation_summaries 
+            WHERE title LIKE 'Cycle #%'
+            """
+        )
+        rows = list(cursor.fetchall())
+    finally:
+        conn.close()
+
+    if not rows:
+        return 0
+
+    # Extraire les sessions actives pour ne jamais les supprimer
+    active_cids = set()
+    try:
+        from app.services.execution_manager import execution_manager
+        active_cids.update(execution_manager.get_running_conversations())
+    except Exception:
+        pass
+    presence_dir = GEMINI_DIR / "presence"
+    if presence_dir.exists():
+        try:
+            for p in presence_dir.glob("*.lock"):
+                active_cids.add(p.stem)
+        except Exception:
+            pass
+
+    # Trier par numéro de cycle extrait (décroissant), avec repli sur la date
+    def _cycle_sort_key(r: Any) -> tuple[int, str]:
+        t = str(r["title"] or "")
+        m = re.search(r"Cycle #(\d+)", t)
+        if not m:
+            cid_val = str(r["conversation_id"] or "")
+            if cid_val:
+                prompt = _read_first_user_prompt_from_transcript(cid_val)
+                m = re.search(r"Cycle #(\d+)", prompt, re.IGNORECASE)
+        c_num = int(m.group(1)) if m else 0
+        return (c_num, str(r["last_modified_time"] or ""))
+
+    rows.sort(key=_cycle_sort_key, reverse=True)
+
+    deleted_count = 0
+    if len(rows) > max_keep:
+        to_delete = rows[max_keep:]
+        for r in to_delete:
+            cid = r["conversation_id"]
+            status_val = str(r["status"] or "").lower()
+            # Ne JAMAIS supprimer une session en cours d'exécution
+            if cid in active_cids or "running" in status_val or (presence_dir / f"{cid}.lock").exists():
+                continue
+            try:
+                if delete_conversation(cid):
+                    deleted_count += 1
+            except Exception as e:
+                logger.warning(f"Failed to delete old cycle conversation {cid}: {e}")
+        if deleted_count > 0:
+            logger.info(f"[Prune] Supprimé {deleted_count} anciennes conversations de cycles (conservé {max_keep}).")
+    return deleted_count
 
 def update_conversation_title(conversation_id: str, new_title: str) -> bool:
     if not is_safe_conversation_id(conversation_id):
@@ -3639,7 +3712,7 @@ def get_settings() -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "agentMode": "accept-edits",
         "colorScheme": "dark",
-        "model": "Gemini 3.8 Flash (Low)",
+        "model": "Gemini 4 Hydrogen (Low)",
         "effort": "low",
         "trustedWorkspaces": [DEFAULT_WORKSPACE],
         "defaultWorkspace": DEFAULT_WORKSPACE,

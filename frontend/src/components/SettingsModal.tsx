@@ -50,7 +50,7 @@ import {
   Brain,
   Sparkles
 } from 'lucide-react';
-import type { AppSettings, ModelOption, Conversation } from '../types';
+import type { AppSettings, ModelOption, EffortLevel, Conversation } from '../types';
 import { 
   fetchSettings, 
   saveSettings, 
@@ -119,7 +119,7 @@ interface SettingsModalProps {
   onClose: () => void;
   models: ModelOption[];
   currentModel: string;
-  onModelSaved: (modelId: string) => void;
+  onModelSaved: (modelId: string, effort?: EffortLevel) => void;
   initialTab?: SettingsTab;
   onGoogleAccountChanged?: (account: GoogleAccountInfo | null) => void;
   activeConversation?: Conversation | null;
@@ -129,6 +129,7 @@ interface SettingsModalProps {
 }
 
 const MODEL_DESCRIPTIONS: Record<string, { desc: string; descKey?: string; badge: string; badgeKey?: string; iconColor: string }> = {
+  'gemini-4-hydrogen': { desc: 'Next-generation flagship model with adaptive reasoning effort (Low to XHigh).', descKey: 'model_gemini_4_hydrogen', badge: 'Flagship', badgeKey: 'badge_recommended', iconColor: 'text-sky-400 bg-sky-500/10 border-sky-500/30' },
   'gemini-3.8-flash': { desc: 'Ultra-fast, high performance and versatile. Ideal for daily development.', descKey: 'model_gemini_38', badge: 'Recommended', badgeKey: 'badge_recommended', iconColor: 'text-sky-400 bg-sky-500/10 border-sky-500/30' },
   'gemini-3.7-flash': { desc: 'Fast, robust code generation with solid reasoning.', descKey: 'model_gemini_37', badge: 'Fast', badgeKey: 'badge_fast', iconColor: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/30' },
   'gemini-3.6-flash': { desc: 'Lightweight and highly responsive model for simple tasks.', descKey: 'model_gemini_36', badge: 'Light', badgeKey: 'badge_light', iconColor: 'text-teal-400 bg-teal-500/10 border-teal-500/30' },
@@ -157,7 +158,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'models');
   const [settings, setSettings] = useState<AppSettings>({});
   const [selectedModelId, setSelectedModelId] = useState(currentModel);
-  const [selectedEffort, setSelectedEffort] = useState<'low' | 'medium' | 'high'>('low');
+  const [selectedEffort, setSelectedEffort] = useState<EffortLevel>('low');
   const [currentTheme, setCurrentTheme] = useState<ThemeMode>(getStoredTheme());
   const [currentSkin, setCurrentSkin] = useState<string>(getStoredSkin());
   const [currentFontSize, setCurrentFontSize] = useState<FontSizeOption>(getStoredFontSize());
@@ -791,10 +792,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           );
           if (match) {
             setSelectedModelId(match.id);
-            const lowerModel = s.model.toLowerCase();
-            if (lowerModel.includes('low')) setSelectedEffort('low');
-            else if (lowerModel.includes('medium') || lowerModel.includes('med')) setSelectedEffort('medium');
-            else setSelectedEffort((match.default_effort as any) || 'high');
+            const effs = match.supported_efforts || [];
+            if (s.effort && (effs.length === 0 || effs.includes(s.effort))) {
+              setSelectedEffort(s.effort as EffortLevel);
+            } else {
+              const lowerModel = s.model.toLowerCase();
+              if (lowerModel.includes('xhigh')) setSelectedEffort('xhigh');
+              else if (lowerModel.includes('low')) setSelectedEffort('low');
+              else if (lowerModel.includes('medium') || lowerModel.includes('med')) setSelectedEffort('medium');
+              else if (lowerModel.includes('high')) setSelectedEffort('high');
+              else setSelectedEffort((match.default_effort as EffortLevel) || 'high');
+            }
           }
         }
         if (s.permissions?.allow) {
@@ -874,6 +882,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const updatedSettings = {
         ...settings,
         model: concreteModelName,
+        effort: selectedEffort,
         permissions: {
           ...settings.permissions,
           allow: allowRules
@@ -882,7 +891,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       const updated = await saveSettings(updatedSettings);
       setSettings(updated);
-      onModelSaved(selectedModelId);
+      onModelSaved(selectedModelId, selectedEffort);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
     } finally {
@@ -3891,7 +3900,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="px-3 py-2 bg-black/10 dark:bg-white/5 flex items-center justify-between border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                       <span className="font-bold text-[11px] text-sky-400">{t('python_openai_sdk', '🐍 Python (Bibliothèque standard `openai`)')}</span>
                       <button
-                        onClick={() => handleCopyText(`from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'}/v1",\n    api_key="${apiKeys[0]?.key || 'agy_sk_votre_cle'}"\n)\n\nresponse = client.chat.completions.create(\n    model="gemini-3.8-flash",\n    messages=[{"role": "user", "content": "Bonjour !"}],\n    stream=True\n)\n\nfor chunk in response:\n    if chunk.choices[0].delta.content:\n        print(chunk.choices[0].delta.content, end="", flush=True)\n`, t('python_code_label', 'Code Python'))}
+                        onClick={() => handleCopyText(`from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'}/v1",\n    api_key="${apiKeys[0]?.key || 'agy_sk_votre_cle'}"\n)\n\nresponse = client.chat.completions.create(\n    model="gemini-4-hydrogen",\n    messages=[{"role": "user", "content": "Bonjour !"}],\n    stream=True\n)\n\nfor chunk in response:\n    if chunk.choices[0].delta.content:\n        print(chunk.choices[0].delta.content, end="", flush=True)\n`, t('python_code_label', 'Code Python'))}
                         className="text-[10px] text-slate-400 hover:text-slate-100 flex items-center gap-1"
                       >
                         <Copy className="w-3 h-3" />
@@ -3907,7 +3916,7 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="gemini-3.8-flash",
+    model="gemini-4-hydrogen",
     messages=[{"role": "user", "content": "Bonjour !"}],
     stream=True
 )
@@ -3923,7 +3932,7 @@ for chunk in response:
                     <div className="px-3 py-2 bg-black/10 dark:bg-white/5 flex items-center justify-between border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                       <span className="font-bold text-[11px] text-emerald-400">{t('curl_bash_streaming', '⚡ cURL / Bash (Streaming SSE)')}</span>
                       <button
-                        onClick={() => handleCopyText(`curl -N -X POST ${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'}/v1/chat/completions \\\n  -H "Authorization: Bearer ${apiKeys[0]?.key || 'agy_sk_votre_cle'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "gemini-3.8-flash",\n    "messages": [{"role": "user", "content": "Explique le concept d'Antigravity"}],\n    "stream": true\n  }'`, t('curl_cmd_label', 'Commande cURL'))}
+                        onClick={() => handleCopyText(`curl -N -X POST ${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'}/v1/chat/completions \\\n  -H "Authorization: Bearer ${apiKeys[0]?.key || 'agy_sk_votre_cle'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "gemini-4-hydrogen",\n    "messages": [{"role": "user", "content": "Explique le concept d'Antigravity"}],\n    "stream": true\n  }'`, t('curl_cmd_label', 'Commande cURL'))}
                         className="text-[10px] text-slate-400 hover:text-slate-100 flex items-center gap-1"
                       >
                         <Copy className="w-3 h-3" />
@@ -3935,7 +3944,7 @@ for chunk in response:
   -H "Authorization: Bearer ${apiKeys[0]?.key || 'agy_sk_votre_cle'}" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "gemini-3.8-flash",
+    "model": "gemini-4-hydrogen",
     "messages": [{"role": "user", "content": "Explique le concept d'Antigravity"}],
     "stream": true
   }'`}

@@ -110,6 +110,14 @@ async def lifespan(app: FastAPI):
     restore_stashed_token_if_needed()
     prefetch_update_check()
     _warn_if_default_password()
+    async def _prefetch_models():
+        try:
+            from app.services.agy_driver import get_model_families
+            await get_model_families()
+        except Exception as e:
+            logger.debug(f"Model prefetch skipped: {e}")
+
+    models_prefetch_task = asyncio.create_task(_prefetch_models(), name="models_prefetch")
     watcher_task = asyncio.create_task(
         watch_filesystem(BRAIN_DIR, CONVERSATION_DB, poll_interval=1.5),
         name="fs_watcher"
@@ -128,21 +136,15 @@ async def lifespan(app: FastAPI):
     yield
     if embedded_gw:
         await telegram_gateway.stop()
+    models_prefetch_task.cancel()
     watcher_task.cancel()
     cron_task.cancel()
     reaper_task.cancel()
-    try:
-        await watcher_task
-    except asyncio.CancelledError:
-        pass
-    try:
-        await cron_task
-    except asyncio.CancelledError:
-        pass
-    try:
-        await reaper_task
-    except asyncio.CancelledError:
-        pass
+    for _bg_task in (models_prefetch_task, watcher_task, cron_task, reaper_task):
+        try:
+            await _bg_task
+        except (asyncio.CancelledError, Exception):
+            pass
     try:
         await execution_manager.close_all_sessions()
     except Exception as e:

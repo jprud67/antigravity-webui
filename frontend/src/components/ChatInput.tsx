@@ -24,7 +24,7 @@ import {
   Wand2,
   Sparkles
 } from 'lucide-react';
-import type { ModelOption, MonacoStudioConfig } from '../types';
+import type { ModelOption, EffortLevel, MonacoStudioConfig } from '../types';
 import { ContextRing, type TokenUsageData } from './ContextRing';
 import { ALL_SLASH_COMMANDS, parseSlashCommand, type SlashCommandDef } from '../services/commands';
 import { applyTheme } from '../services/theme';
@@ -50,8 +50,8 @@ interface ChatInputProps {
   models: ModelOption[];
   selectedModel: string;
   onSelectModel: (m: string) => void;
-  selectedEffort: 'low' | 'medium' | 'high';
-  onSelectEffort: (e: 'low' | 'medium' | 'high') => void;
+  selectedEffort: EffortLevel;
+  onSelectEffort: (e: EffortLevel) => void;
   initialPrompt?: string;
   pastUserPrompts?: string[];
   usage?: TokenUsageData;
@@ -1032,11 +1032,16 @@ export const ChatInput = React.memo<ChatInputProps>(({
         return true;
 
       case '/reasoning':
-        if (args && ['low', 'medium', 'high'].includes(args.toLowerCase())) {
-          onSelectEffort(args.toLowerCase() as any);
-          showToast(t('toast_reasoning_effort_set', 'Reasoning effort set to: {0}').replace('{0}', args), 'success');
+        if (args && ['low', 'medium', 'high', 'xhigh', 'max'].includes(args.toLowerCase())) {
+          const effVal = args.toLowerCase() as EffortLevel;
+          if (supportedEfforts.length === 0 || supportedEfforts.includes(effVal)) {
+            onSelectEffort(effVal);
+            showToast(t('toast_reasoning_effort_set', 'Reasoning effort set to: {0}').replace('{0}', args), 'success');
+          } else {
+            showToast(t('toast_reasoning_effort_current', 'Current effort: {0}. Choices: low, medium, high, xhigh').replace('{0}', selectedEffort), 'info');
+          }
         } else {
-          showToast(t('toast_reasoning_effort_current', 'Current effort: {0}. Choices: low, medium, high').replace('{0}', selectedEffort), 'info');
+          showToast(t('toast_reasoning_effort_current', 'Current effort: {0}. Choices: low, medium, high, xhigh').replace('{0}', selectedEffort), 'info');
         }
         return true;
 
@@ -1905,11 +1910,21 @@ export const ChatInput = React.memo<ChatInputProps>(({
                 <SlidersHorizontal className="w-3 h-3 shrink-0" style={{ color: 'var(--blue, #4DD0E1)' }} />
                 <select
                   value={selectedEffort}
-                  onChange={(e) => onSelectEffort(e.target.value as any)}
+                  onChange={(e) => onSelectEffort(e.target.value as EffortLevel)}
                   className="bg-transparent text-[11px] font-mono outline-none cursor-pointer"
                   style={{ color: 'var(--text)' }}
                   title={t('thinking_effort_level_tooltip', 'Thinking Effort Level')}
                 >
+                  {supportedEfforts.includes('xhigh') && (
+                    <option value="xhigh" style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                      {t('effort_xhigh', 'Effort: XHigh')}
+                    </option>
+                  )}
+                  {supportedEfforts.includes('max') && (
+                    <option value="max" style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                      {t('effort_max', 'Effort: Max')}
+                    </option>
+                  )}
                   {supportedEfforts.includes('high') && (
                     <option value="high" style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
                       {t('effort_high', 'High Effort')}
