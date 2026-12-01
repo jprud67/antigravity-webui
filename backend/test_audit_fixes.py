@@ -5239,14 +5239,31 @@ def test_git_commit_enforces_author_flag():
     import subprocess
     from unittest.mock import MagicMock, patch
 
-    from app.api.git import CommitRequest, git_commit
+    from app.api.git import CommitRequest, _get_default_git_identity, git_commit
 
     mock_run = MagicMock()
     mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="[main 12345] test commit", stderr="")
 
+    expected_name, expected_email = _get_default_git_identity()
+
     with patch("app.api.git._validate_workspace") as mock_val, patch("app.api.git.run_git", mock_run):
         mock_val.return_value = Path("/tmp")
         res = git_commit(CommitRequest(message="feat: test commit", stage_all=True))
+        assert res["success"] is True
+        commit_calls = [call for call in mock_run.call_args_list if "commit" in call[0][0]]
+        assert len(commit_calls) == 1
+        commit_args = commit_calls[0][0][0]
+        assert any(f"--author={expected_name} <{expected_email}>" in arg for arg in commit_args)
+
+    # Also verify strict fallback identity when env & git config are empty
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        patch("app.api.git.subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="")),
+        patch("app.api.git._validate_workspace", return_value=Path("/tmp")),
+        patch("app.api.git.run_git", mock_run),
+    ):
+        mock_run.reset_mock()
+        res = git_commit(CommitRequest(message="feat: test fallback author", stage_all=True))
         assert res["success"] is True
         commit_calls = [call for call in mock_run.call_args_list if "commit" in call[0][0]]
         assert len(commit_calls) == 1
