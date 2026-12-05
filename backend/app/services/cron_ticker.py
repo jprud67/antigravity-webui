@@ -45,8 +45,10 @@ from app.services.cron_store import (
 )
 from app.services.google_auth import (
     get_active_account,
+    is_eligibility_error,
     is_hard_quota_error,
     is_quota_error,
+    mark_account_exhausted,
     switch_to_next_healthy_account,
 )
 from app.services.quota_watch import watch_agy_log_for_quota
@@ -392,18 +394,26 @@ async def run_job_with_failover(job: dict[str, Any]) -> dict[str, Any]:
         combined = f"{out}\n{err}".strip()
         output = combined
 
-        if is_quota_error(combined):
-            if attempts >= MAX_TASK_FAILOVER:
-                status = "quota_exhausted"
-                logger.error(
-                    f"[Cron] Quota atteint et limite maximale de tentatives ({MAX_TASK_FAILOVER}) atteinte."
-                )
-                break
-
+        quota_hit = is_quota_error(combined)
+        eligibility_hit = is_eligibility_error(combined)
+        if quota_hit or eligibility_hit:
             current = get_active_account()
             current_email = (current or {}).get("email") or "inconnu"
             exclude_email = current_email if (current_email and "@" in current_email) else None
-            
+
+            if eligibility_hit and exclude_email:
+                mark_account_exhausted(exclude_email, duration_seconds=86400.0)
+                model_switched_on_current_account = True
+
+            if attempts >= MAX_TASK_FAILOVER:
+                if exclude_email and not eligibility_hit:
+                    mark_account_exhausted(exclude_email, duration_seconds=1800.0)
+                status = "quota_exhausted"
+                logger.error(
+                    f"[Cron] Quota/éligibilité atteint et limite maximale de tentatives ({MAX_TASK_FAILOVER}) atteinte."
+                )
+                break
+
             # 1. Essayer de basculer sur un autre type de modèle (Gemini <-> Externe) avant de changer de compte
             if not model_switched_on_current_account:
                 families = await get_model_families()
@@ -519,15 +529,39 @@ def prune_job_logs(job_id: str, keep_latest: int = 20) -> None:
         logger.debug(f"[Cron] Error pruning logs for job {job_id}: {e}")
 
 
+def _compute_continuous_next_delay_seconds(
+    status: str | None,
+    consecutive_failures: int = 0,
+    duration_seconds: float | None = None,
+) -> int:
+    """Calcule le délai avant le prochain cycle continu (backoff exponentiel en cas d'échec/quota)."""
+    norm = str(status or "").lower()
+    if norm == "quota_exhausted":
+        return 900
+    if norm in ("failed", "error"):
+        exp = min(max(consecutive_failures - 1, 0), 5)
+        return min(1800, 60 * (2 ** exp))
+    if norm == "timeout":
+        exp = min(max(consecutive_failures - 1, 0), 4)
+        return min(600, 30 * (2 ** exp))
+    if norm == "ok" and duration_seconds is not None and duration_seconds < 5.0:
+        return 15
+    return 3
+
+
 def _recompute_job_next_run(j: dict[str, Any]) -> None:
     """Recalcule next_run_at si le job est actif et n'est pas déjà planifié dans le futur."""
     if j.get("state") in ("paused", "disabled") or not j.get("enabled", True):
         j["next_run_at"] = None
         return
 
-    # Si le mode continu non-stop est activé, réenchaîner immédiatement la tâche
+    # Mode continu : délai de reprise adapté (3s si nominal, backoff exponentiel si échec/quota)
     if j.get("continuous_mode"):
-        j["next_run_at"] = (datetime.now(UTC) + timedelta(seconds=3)).isoformat()
+        delay_s = _compute_continuous_next_delay_seconds(
+            j.get("last_status"),
+            int(j.get("consecutive_failures") or 0),
+        )
+        j["next_run_at"] = (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat()
         j["state"] = "scheduled"
         return
 
@@ -605,15 +639,22 @@ async def _execute_job(job: dict[str, Any]) -> None:
     cycle = int(job.get("cycle_count") or 0)
     last_output_summary = str(job.get("roadmap_summary") or "").strip()
 
+    next_delay_s = 3.0
     while True:
-        cycle += 1
         # Recharger les données fraîches du job depuis jobs.json à chaque cycle pour prendre en compte les modifications
+        found_fresh = None
         for _fresh in load_jobs().get("jobs", []):
             if str(_fresh.get("id")) == str(job_id):
-                job = dict(_fresh)
-                base_prompt = str(_fresh.get("prompt") or "").strip()
-                name = str(_fresh.get("name") or job_id)
+                found_fresh = dict(_fresh)
                 break
+        if found_fresh is not None:
+            if not found_fresh.get("enabled", True) or found_fresh.get("state") in ("paused", "disabled"):
+                logger.info(f"[Cron] Job « {name} » ({job_id}) mis en pause/désactivé — arrêt de la boucle continue.")
+                break
+            job = found_fresh
+            base_prompt = str(found_fresh.get("prompt") or "").strip()
+            name = str(found_fresh.get("name") or job_id)
+        cycle += 1
         current_job_dict = dict(job)
         current_job_dict["cycle_count"] = cycle
 
@@ -701,8 +742,9 @@ async def _execute_job(job: dict[str, Any]) -> None:
                 _lf=log_file,
                 _cyc=cycle,
                 _los=last_output_summary,
+                _status=res_status,
             ) -> None:
-                nonlocal should_continue
+                nonlocal should_continue, next_delay_s
                 for j in data.get("jobs", []):
                     if j.get("id") == job_id:
                         j["last_run_at"] = now_iso()
@@ -718,11 +760,22 @@ async def _execute_job(job: dict[str, Any]) -> None:
                             if _los:
                                 j["roadmap_summary"] = _los
 
+                        if _status == "ok":
+                            j["consecutive_failures"] = 0
+                        else:
+                            j["consecutive_failures"] = int(j.get("consecutive_failures") or 0) + 1
+
                         is_active = (j.get("enabled", True) and j.get("state") not in ("paused", "disabled"))
-                        is_interrupted = _res.get("status") in ("interrupted", "cancelled")
-                        if is_continuous and is_active and not is_interrupted:
+                        is_interrupted = _status in ("interrupted", "cancelled")
+                        delay_s = _compute_continuous_next_delay_seconds(
+                            _status,
+                            int(j.get("consecutive_failures") or 0),
+                            _dur,
+                        )
+                        next_delay_s = float(delay_s)
+                        if is_continuous and is_active and not is_interrupted and _status == "ok":
                             should_continue = True
-                            j["next_run_at"] = (datetime.now(UTC) + timedelta(seconds=3)).isoformat()
+                            j["next_run_at"] = (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat()
                             j["state"] = "scheduled"
                         else:
                             should_continue = False
@@ -772,8 +825,8 @@ async def _execute_job(job: dict[str, Any]) -> None:
         if not is_continuous or not should_continue:
             break
 
-        # Courte pause de 3s avant d'enchaîner sans interruption sur le cycle suivant
-        await asyncio.sleep(3.0)
+        # Courte pause avant le cycle suivant (3s nominal, 15s si cycle < 5s)
+        await asyncio.sleep(next_delay_s)
 
 
 async def _guarded_execute(job: dict[str, Any]) -> None:
@@ -853,6 +906,7 @@ async def _guarded_execute(job: dict[str, Any]) -> None:
                             j["last_status"] = "failed"
                             j["last_run_at"] = now_iso()
                             j["last_duration_seconds"] = duration
+                            j["consecutive_failures"] = int(j.get("consecutive_failures") or 0) + 1
                             if log_file:
                                 j["last_log"] = str(log_file)
                             _recompute_job_next_run(j)
@@ -969,8 +1023,7 @@ async def cron_ticker_loop() -> None:
                                 except Exception:
                                     recalc = True
                             if j.get("continuous_mode"):
-                                j["next_run_at"] = (datetime.now(UTC) + timedelta(seconds=5)).isoformat()
-                                j["state"] = "scheduled"
+                                _recompute_job_next_run(j)
                             elif recalc:
                                 computed = compute_next_run(j.get("schedule") or j.get("schedule_display"))
                                 if computed:

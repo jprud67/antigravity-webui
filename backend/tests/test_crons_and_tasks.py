@@ -330,6 +330,7 @@ class TestCronsAndTasks(unittest.TestCase):
 
     def test_prune_autonomous_cycle_conversations_keeps_5_per_cron(self):
         import sqlite3
+
         from app.services.storage import prune_autonomous_cycle_conversations
 
         db_path = Path(self.temp_dir) / "test_conv.db"
@@ -404,6 +405,74 @@ class TestCronsAndTasks(unittest.TestCase):
         self.assertEqual(len(remaining), 10)
         self.assertTrue(all(f"cid-a-{i}" in remaining for i in range(3, 8)))
         self.assertTrue(all(f"cid-b-{i}" in remaining for i in range(11, 16)))
+
+    def test_continuous_mode_stops_spin_loop_on_quota_and_failure_backoff(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import app.services.cron_store as cs
+        import app.services.cron_ticker as ticker
+
+        orig_file = cs.JOBS_FILE
+        orig_dir = cs.CRON_DIR
+        orig_out = ticker.OUTPUT_DIR
+        cs.JOBS_FILE = self.jobs_file
+        cs.CRON_DIR = self.cron_dir
+        ticker.OUTPUT_DIR = Path(self.temp_dir) / "output"
+        ticker.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+        job_id = "test_backoff_job"
+        base_job = {
+            "id": job_id,
+            "name": "Backoff Guard",
+            "prompt": "Run work",
+            "continuous_mode": True,
+            "cycle_count": 0,
+            "consecutive_failures": 0,
+            "enabled": True,
+            "state": "scheduled",
+        }
+        update_jobs(lambda data: data.__setitem__("jobs", [dict(base_job)]) or True)
+
+        calls = [0]
+
+        async def mock_quota_run(_job_dict):
+            calls[0] += 1
+            return {"status": "quota_exhausted", "attempts": 5, "failovers": [], "output": "RESOURCE_EXHAUSTED"}
+
+        async def mock_failed_run(_job_dict):
+            calls[0] += 1
+            return {"status": "failed", "attempts": 1, "failovers": [], "output": "Eligibility check failed"}
+
+        try:
+            with patch("app.services.cron_ticker.run_job_with_failover", new=mock_quota_run), \
+                 patch("asyncio.sleep", new=AsyncMock()):
+                asyncio.run(ticker._execute_job(dict(base_job)))
+
+            # Must break after 1 cycle on quota_exhausted instead of looping every 3s
+            self.assertEqual(calls[0], 1)
+            saved = load_jobs()["jobs"][0]
+            self.assertEqual(saved["last_status"], "quota_exhausted")
+            self.assertEqual(saved["consecutive_failures"], 1)
+            quota_delta = (datetime.fromisoformat(saved["next_run_at"]) - datetime.now(UTC)).total_seconds()
+            self.assertGreaterEqual(quota_delta, 850)
+
+            # Next failed run increments consecutive_failures and applies exponential backoff (>= 110s)
+            calls[0] = 0
+            with patch("app.services.cron_ticker.run_job_with_failover", new=mock_failed_run), \
+                 patch("asyncio.sleep", new=AsyncMock()):
+                asyncio.run(ticker._execute_job(saved))
+
+            self.assertEqual(calls[0], 1)
+            saved2 = load_jobs()["jobs"][0]
+            self.assertEqual(saved2["last_status"], "failed")
+            self.assertEqual(saved2["consecutive_failures"], 2)
+            fail_delta = (datetime.fromisoformat(saved2["next_run_at"]) - datetime.now(UTC)).total_seconds()
+            self.assertGreaterEqual(fail_delta, 110)
+        finally:
+            cs.JOBS_FILE = orig_file
+            cs.CRON_DIR = orig_dir
+            ticker.OUTPUT_DIR = orig_out
 
 
 if __name__ == "__main__":

@@ -977,6 +977,20 @@ def is_hard_quota_error(message: str) -> bool:
     return any(p in lower for p in _HARD_QUOTA_PATTERNS)
 
 
+_ELIGIBILITY_PATTERNS = (
+    "eligibility check failed",
+    "not eligible for antigravity",
+)
+
+
+def is_eligibility_error(message: str) -> bool:
+    """Détecte une erreur d'éligibilité du compte Google empêchant toute exécution."""
+    if not message:
+        return False
+    lower = message.lower()
+    return any(p in lower for p in _ELIGIBILITY_PATTERNS)
+
+
 def mark_account_exhausted(email: str | None, duration_seconds: float = 900.0) -> None:
     """Mark an account as exhausted for a given duration (default 15 minutes)."""
     if not email or not isinstance(email, str):
@@ -1058,9 +1072,12 @@ def switch_to_next_healthy_account(exclude_email: str | None = None, model: str 
         logger.warning(f"No candidate Google accounts available for auto-failover{model_info}.")
         return None
 
-    # Filter out accounts currently marked exhausted if any non-exhausted candidate exists
+    # Ne jamais basculer sur un compte déjà marqué épuisé — éviter les boucles infinies sur 429.
     non_exhausted = [c for c in candidates if not is_account_marked_exhausted(c)]
-    target_list = non_exhausted if non_exhausted else candidates
+    if not non_exhausted:
+        logger.warning(f"All {len(candidates)} candidate Google account(s) are currently marked exhausted{model_info}.")
+        return None
+    target_list = non_exhausted
 
     for target_email in target_list:
         try:

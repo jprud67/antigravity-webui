@@ -11,10 +11,12 @@ from app.services.google_auth import (
     get_account_meta_from_token_data,
     get_candidate_accounts,
     is_account_marked_exhausted,
+    is_eligibility_error,
     is_hard_quota_error,
     is_quota_error,
     mark_account_exhausted,
     parse_jwt_claims,
+    switch_to_next_healthy_account,
 )
 
 
@@ -138,6 +140,27 @@ class TestGoogleAuthService(unittest.TestCase):
         cands_ex = get_candidate_accounts(exclude_email="user1@gmail.com")
         self.assertNotIn("user1@gmail.com", cands_ex)
         self.assertIn("user2@gmail.com", cands_ex)
+
+    def test_eligibility_error_detection(self):
+        self.assertTrue(is_eligibility_error("error: Eligibility check failed: Your current account is not eligible for Antigravity."))
+        self.assertFalse(is_eligibility_error("SyntaxError: unexpected token"))
+
+    @patch("app.services.google_auth.ACCOUNTS_DIR")
+    @patch("app.services.google_auth.GEMINI_DIR")
+    def test_switch_returns_none_when_all_accounts_exhausted(self, mock_gemini, mock_accounts):
+        mock_accounts.glob = lambda pat: [
+            Path("user1@gmail.com.json"),
+            Path("user2@gmail.com.json"),
+        ]
+        mock_accounts.resolve = lambda: mock_accounts
+
+        mark_account_exhausted("user1@gmail.com", duration_seconds=60.0)
+        mark_account_exhausted("user2@gmail.com", duration_seconds=60.0)
+        try:
+            self.assertIsNone(switch_to_next_healthy_account(exclude_email="user1@gmail.com"))
+        finally:
+            clear_account_exhaustion("user1@gmail.com")
+            clear_account_exhaustion("user2@gmail.com")
 
 
 if __name__ == "__main__":
