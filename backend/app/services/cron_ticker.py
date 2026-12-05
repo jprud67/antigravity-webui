@@ -36,6 +36,7 @@ from app.services.cron_store import (
     CRON_DIR,
     OUTPUT_DIR,
     compute_next_run,
+    derive_short_cron_label,
     ensure_dirs,
     load_jobs,
     now_iso,
@@ -616,9 +617,10 @@ async def _execute_job(job: dict[str, Any]) -> None:
         current_job_dict = dict(job)
         current_job_dict["cycle_count"] = cycle
 
+        cron_label = derive_short_cron_label(name, current_job_dict.get("workspace"), job_id)
         if is_continuous:
             critique_prompt = (
-                f"[MODE CONTINU NON-STOP - CYCLE #{cycle}]\n"
+                f"[MODE CONTINU NON-STOP - CYCLE #{cycle} | CRON:{job_id} | {cron_label}]\n"
                 f"--- BILAN & AUTO-CRITIQUE DU CYCLE PRÉCÉDENT ---\n"
                 f"{last_output_summary if last_output_summary else 'Démarrage du premier cycle de travail continu.'}\n\n"
                 f"--- CONSIGNES DU CYCLE AUTONOME ---\n"
@@ -629,11 +631,13 @@ async def _execute_job(job: dict[str, Any]) -> None:
                 f"5. RÈGLE STRICTE UI / UX PROFESSIONNELLE : L'interface utilisateur est destinée aux utilisateurs finaux de l'application. Ne JAMAIS écrire, coder ou afficher de numéros de phase, jalons ou termes de feuille de route interne ('Phase XX', 'Jalon YY', 'Sprint ZZ', 'Roadmap') dans l'interface utilisateur (titres, sous-titres, badges, boutons, menus, cartes, alertes ou notifications). Utiliser exclusivement des intitulés métiers clairs, professionnels et axés sur la valeur produit.\n"
                 f"6. RÈGLE STRICTE DONNÉES RÉELLES (AUCUNE SIMULATION) : L'utilisateur refuse expressément les données de simulation ou synthétisées. Ne JAMAIS créer de faux modes de simulation, boutons 'Simuler', badges 'Données Synthétisées/Mode Démo' ou jeux de données artificiels. Brancher systématiquement les fonctionnalités sur les données réelles existantes en base, et si aucune donnée n'existe encore, afficher un écran vide (empty state) soigné invitant à une action concrète.\n"
                 f"7. RÈGLE STRICTE VÉRIFICATION GITHUB ACTIONS & CI : Avant tout commit/push et immédiatement après chaque push, vérifier impérativement la conformité CI et les workflows GitHub Actions (via API curl 'https://api.github.com/repos/{{owner}}/{{repo}}/actions/runs?per_page=3' ou gh run). Si des checks échouent ou sont ignorés (ex: 'Some checks were not successful - 2 failing and 1 skipped checks'), stopper immédiatement toute autre tâche, diagnostiquer la cause racine, la corriger sans délai et repousser jusqu'à validation 100% au vert de la CI GitHub Actions.\n"
-                f"8. RÈGLE STRICTE ROTATION DES CONVERSATIONS AUTONOMES (MAX 5) : Les conversations de cycles autonomes dont le nom commence par 'Cycle #' sont limitées à 5 au maximum. Au-delà de 5, le système purge automatiquement les plus anciennes pour préserver la clarté de la barre latérale.\n\n"
+                f"8. RÈGLE STRICTE ROTATION DES CONVERSATIONS AUTONOMES (MAX 5 PAR CRON) : Les conversations de ce cron ('[{cron_label}] Cycle #...') sont limitées à 5 au maximum par cron. Au-delà de 5, le système purge automatiquement les plus anciennes de ce cron sans toucher aux autres crons.\n\n"
                 f"--- MISSION PRINCIPALE ---\n"
                 f"{base_prompt}"
             )
             current_job_dict["prompt"] = critique_prompt
+        elif base_prompt and not re.match(r"^\[CRON:", base_prompt, re.IGNORECASE):
+            current_job_dict["prompt"] = f"[CRON:{job_id} | {cron_label}]\n{base_prompt}"
 
         started = time.time()
         logger.info(f"[Cron] Exécution du job « {name} » ({job_id}) - cycle {cycle} (continu={is_continuous})...")

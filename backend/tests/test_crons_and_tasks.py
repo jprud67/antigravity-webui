@@ -232,10 +232,10 @@ class TestCronsAndTasks(unittest.TestCase):
             asyncio.run(_run_test())
 
             self.assertEqual(cycle_counter[0], 2)
-            # Cycle 1 had base prompt wrapped
-            self.assertIn("[MODE CONTINU NON-STOP - CYCLE #1]", prompts_seen[0])
+            # Cycle 1 had base prompt wrapped with cron tag
+            self.assertIn("[MODE CONTINU NON-STOP - CYCLE #1 | CRON:test_loop_job | Autonomous Tester]", prompts_seen[0])
             # Cycle 2 received critique prompt with roadmap summary from cycle 1
-            self.assertIn("[MODE CONTINU NON-STOP - CYCLE #2]", prompts_seen[1])
+            self.assertIn("[MODE CONTINU NON-STOP - CYCLE #2 | CRON:test_loop_job | Autonomous Tester]", prompts_seen[1])
             self.assertIn("Phase 1: Audit initial validé", prompts_seen[1])
 
             # Check jobs.json state after execution
@@ -327,6 +327,83 @@ class TestCronsAndTasks(unittest.TestCase):
             app.dependency_overrides.pop(require_auth, None)
             cs.JOBS_FILE = orig_file
             cs.CRON_DIR = orig_dir
+
+    def test_prune_autonomous_cycle_conversations_keeps_5_per_cron(self):
+        import sqlite3
+        from app.services.storage import prune_autonomous_cycle_conversations
+
+        db_path = Path(self.temp_dir) / "test_conv.db"
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.execute(
+                """
+                CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    preview TEXT DEFAULT '',
+                    workspace_uris TEXT DEFAULT '',
+                    status TEXT DEFAULT 'IDLE',
+                    last_modified_time TEXT DEFAULT ''
+                )
+                """
+            )
+            # Cron A: 7 conversations (cycles 1..7)
+            for i in range(1, 8):
+                conn.execute(
+                    "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        f"cid-a-{i}",
+                        f"[CougaMatch] Cycle #{i} — Plateforme",
+                        f"[MODE CONTINU NON-STOP - CYCLE #{i} | CRON:cron_a | CougaMatch]",
+                        '["file:///tmp/test_a"]',
+                        "IDLE",
+                        f"2026-12-05T00:0{i}:00Z",
+                    ),
+                )
+            # Cron B: 6 conversations (cycles 10..15)
+            for i in range(10, 16):
+                conn.execute(
+                    "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        f"cid-b-{i}",
+                        f"[Mailora] Cycle #{i} — Campagnes",
+                        f"[MODE CONTINU NON-STOP - CYCLE #{i} | CRON:cron_b | Mailora]",
+                        '["file:///tmp/test_b"]',
+                        "IDLE",
+                        f"2026-12-05T01:{i}:00Z",
+                    ),
+                )
+            conn.commit()
+
+        deleted_ids: list[str] = []
+
+        def fake_get_db():
+            c = sqlite3.connect(str(db_path))
+            c.row_factory = sqlite3.Row
+            return c
+
+        def fake_delete(cid: str) -> bool:
+            deleted_ids.append(cid)
+            with sqlite3.connect(str(db_path)) as c:
+                c.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (cid,))
+                c.commit()
+            return True
+
+        with (
+            patch("app.services.storage.get_db_connection", side_effect=fake_get_db),
+            patch("app.services.storage.delete_conversation", side_effect=fake_delete),
+            patch("app.services.storage.GEMINI_DIR", Path(self.temp_dir)),
+            patch("app.services.cron_store.load_jobs", return_value={"jobs": []}),
+        ):
+            deleted = prune_autonomous_cycle_conversations(max_keep=5)
+
+        self.assertEqual(deleted, 3)
+        # Oldest 2 of Cron A and oldest 1 of Cron B should be removed; newest 5 per cron retained
+        self.assertEqual(set(deleted_ids), {"cid-a-1", "cid-a-2", "cid-b-10"})
+        with sqlite3.connect(str(db_path)) as conn:
+            remaining = {r[0] for r in conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall()}
+        self.assertEqual(len(remaining), 10)
+        self.assertTrue(all(f"cid-a-{i}" in remaining for i in range(3, 8)))
+        self.assertTrue(all(f"cid-b-{i}" in remaining for i in range(11, 16)))
 
 
 if __name__ == "__main__":

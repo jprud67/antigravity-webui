@@ -177,3 +177,49 @@ def test_api_regenerate_title_endpoint():
             assert "Profil utilisateur" in data["title"]
     finally:
         app.dependency_overrides.pop(require_auth, None)
+
+
+def test_derive_session_title_autonomous_cycle_with_cron_label():
+    raw = (
+        "[MODE CONTINU NON-STOP - CYCLE #5 | CRON:cm_d1290 | CougaMatch]\n"
+        "--- BILAN & AUTO-CRITIQUE DU CYCLE PRÉCÉDENT ---\n"
+        "- [x] Étape 1\n"
+        "--- MISSION PRINCIPALE ---\n"
+        "Messagerie temps réel SSE et coffre-fort privé"
+    )
+    title = derive_session_title(raw, workspace="/root/cougamatch")
+    assert title.startswith("[CougaMatch] Cycle #5 — ")
+    assert "Messagerie temps réel" in title
+
+
+def test_derive_session_title_non_continuous_cron_tag():
+    raw = "[CRON:cm_d1290 | CougaMatch]\nVérifier les abonnements Stripe expirés"
+    title = derive_session_title(raw)
+    assert title.startswith("[CougaMatch] ")
+    assert "Stripe" in title
+    assert "CRON:" not in title
+
+
+def test_derive_short_cron_label_patterns():
+    from app.services.cron_store import derive_short_cron_label
+
+    assert derive_short_cron_label(
+        "Développement & Admin Continu — CougaMatch (cougamatch.ekrea.cloud)",
+        "/root/cougamatch",
+        "cm_d1290",
+    ) == "CougaMatch"
+    assert derive_short_cron_label(
+        "Développement, Audit & Déploiement Continu Mailora (Agent IA & Chat Auto-Guidé)",
+        "/root/mailora",
+        "67a2d372",
+    ) == "Mailora"
+    assert derive_short_cron_label(
+        "Orchestration Continue IFA — Série Progressive 0.1.*",
+        "/root/ifa",
+        "ifa_ecc7",
+    ) == "IFA"
+    assert derive_short_cron_label(
+        "Développement Continu & Micro-Noyau JamboOS (Rust #[no_std])",
+        "/root/jambo-os",
+        "d87092ea",
+    ) == "JamboOS"

@@ -706,8 +706,15 @@ _COMMAND_FAILURE_RE = re.compile(
 _ECO_DIRECTIVE_RE = re.compile(r'\[CONSIGNE\s+SYST[ÈE]ME\s+[^\]]*\]\s*', re.IGNORECASE)
 _CONTINUOUS_MEMORY_RE = re.compile(r'##\s*CONTINUOUS\s+AGENT\s+MEMORY[\s\S]*?(?=\n\s*\n\s*(?:[a-zA-Z0-9À-ÿ\"\'\‘\“\`\[]|$)|$)', re.IGNORECASE)
 _SYS_CONTEXT_PREFIX_RE = re.compile(r'^\[Directives\s+Syst[èe]me\s*/\s*Contexte\]\s*:?\s*', re.IGNORECASE)
-_AUTONOMOUS_CYCLE_RE = re.compile(r'\[MODE\s+CONTINU\s+NON-STOP\s*-\s*CYCLE\s*#(\d+)\]', re.IGNORECASE)
-_BARE_CYCLE_RE = re.compile(r'^Cycle\s*#\d+\s*$', re.IGNORECASE)
+_AUTONOMOUS_CYCLE_RE = re.compile(
+    r'\[MODE\s+CONTINU\s+NON-STOP\s*-\s*CYCLE\s*#(\d+)(?:\s*\|\s*CRON:([^\|\]]+?)(?:\s*\|\s*([^\]]+?))?)?\]',
+    re.IGNORECASE,
+)
+_CRON_TAG_RE = re.compile(
+    r'\[CRON:([^\|\]]+?)(?:\s*\|\s*([^\]]+?))?\]\s*',
+    re.IGNORECASE,
+)
+_BARE_CYCLE_RE = re.compile(r'^(?:\[[^\]]+\]\s+)?Cycle\s*#\d+\s*$', re.IGNORECASE)
 _MISSION_PRINCIPALE_RE = re.compile(r'---\s*MISSION\s+PRINCIPALE\s*---\s*(?:\[CONSIGNE\s+SYST[ÈE]ME\s+[^\]]*\]\s*)?([\s\S]*?)(?:$|\n\s*---\s*)', re.IGNORECASE)
 _CYCLE_CONSIGNES_RE = re.compile(r'---\s*(?:BILAN\s*&|CONSIGNES\s+DU\s+CYCLE)[\s\S]*?(?:---\s*MISSION\s+PRINCIPALE\s*---\s*|$)', re.IGNORECASE)
 
@@ -798,16 +805,20 @@ def clean_user_prompt(raw: Any) -> str:
     text = _CONTINUOUS_MEMORY_RE.sub('', text)
     text = _SYS_CONTEXT_PREFIX_RE.sub('', text)
 
-    # 6. Gérer les pings de cycle autonome
+    # 6. Gérer les pings de cycle autonome et balises cron
     cycle_match = _AUTONOMOUS_CYCLE_RE.search(text)
     if cycle_match:
         cycle_num = cycle_match.group(1)
+        cron_label = (cycle_match.group(3) or "").strip() if cycle_match.lastindex and cycle_match.lastindex >= 3 else ""
+        cycle_prefix = f"[{cron_label}] Cycle #{cycle_num}" if cron_label else f"Cycle #{cycle_num}"
         mission_match = _MISSION_PRINCIPALE_RE.search(text)
         if mission_match:
             mission_body = _ECO_DIRECTIVE_RE.sub('', mission_match.group(1)).strip()
-            text = f"Cycle #{cycle_num} — {mission_body}"
+            text = f"{cycle_prefix} — {mission_body}"
         else:
             text = _CYCLE_CONSIGNES_RE.sub('', text)
+    else:
+        text = _CRON_TAG_RE.sub('', text)
 
     return text.strip()
 
@@ -822,6 +833,7 @@ def derive_session_title(raw: Any, max_length: int = 60, workspace: str | None =
     cycle_m = _AUTONOMOUS_CYCLE_RE.search(raw_str)
     if cycle_m:
         cycle_num = cycle_m.group(1)
+        cron_label = (cycle_m.group(3) or "").strip() if cycle_m.lastindex and cycle_m.lastindex >= 3 else ""
         raw_topic = ""
         # A. Chercher dans MISSION PRINCIPALE
         mission_m = _MISSION_PRINCIPALE_RE.search(raw_str)
@@ -865,7 +877,7 @@ def derive_session_title(raw: Any, max_length: int = 60, workspace: str | None =
                 if "/" in cleaned_ws:
                     proj_hint = Path(cleaned_ws.split()[-1]).name
             if not proj_hint:
-                for cand in ("jambo-api", "mailora", "visaway", "moduscap", "captainauto", "autocms"):
+                for cand in ("cougamatch", "sikacollab", "ya-quelqun", "jambo-os", "ifa", "jambo-api", "mailora", "visaway", "moduscap", "captainauto", "autocms"):
                     if cand in raw_str.lower():
                         proj_hint = cand
                         break
@@ -895,13 +907,19 @@ def derive_session_title(raw: Any, max_length: int = 60, workspace: str | None =
                 cur += len(w) + 1
             first_phrase = (" ".join(trunc) + "...") if trunc else (first_phrase[:42] + "...")
 
+        cycle_prefix = f"[{cron_label}] Cycle #{cycle_num}" if cron_label else f"Cycle #{cycle_num}"
         if first_phrase:
-            return f"Cycle #{cycle_num} — {first_phrase[0].upper() + first_phrase[1:]}"
-        return f"Cycle #{cycle_num} — Tâche autonome"
+            return f"{cycle_prefix} — {first_phrase[0].upper() + first_phrase[1:]}"
+        return f"{cycle_prefix} — Tâche autonome"
+
+    cron_tag_m = _CRON_TAG_RE.search(raw_str)
+    cron_tag_label = ""
+    if cron_tag_m:
+        cron_tag_label = ((cron_tag_m.group(2) or cron_tag_m.group(1)) or "").strip()
 
     cleaned = clean_user_prompt(raw)
     if not cleaned:
-        return "Nouvelle session"
+        return f"[{cron_tag_label}] Tâche planifiée" if cron_tag_label else "Nouvelle session"
 
     # Découper à la première ligne
     lines = [l.strip() for l in cleaned.splitlines() if l.strip()]
@@ -933,6 +951,8 @@ def derive_session_title(raw: Any, max_length: int = 60, workspace: str | None =
     if candidate:
         candidate = candidate[0].upper() + candidate[1:]
 
+    if cron_tag_label and candidate:
+        return f"[{cron_tag_label}] {candidate}"
     return candidate or "Nouvelle session"
 
 
@@ -2094,16 +2114,39 @@ def delete_conversation(conversation_id: str) -> bool:
     _notify_conversations_changed()
     return True
 
+def _normalize_workspace_key(raw_ws: Any) -> str:
+    """Extrait un chemin de workspace normalisé pour regrouper les conversations d'un même cron."""
+    if not raw_ws:
+        return ""
+    text = str(raw_ws).strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list) and parsed:
+                text = str(parsed[0] or "").strip()
+        except Exception:
+            pass
+    text = re.sub(r'^file://', '', text.strip(' "\'[]'))
+    return text.rstrip('/').lower()
+
+
 def prune_autonomous_cycle_conversations(max_keep: int = 5) -> int:
-    """Conserve au maximum `max_keep` conversations 'Cycle #...' les plus récentes et supprime les plus anciennes."""
+    """Conserve au maximum `max_keep` conversations de cycles par cron et supprime les plus anciennes."""
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(conversation_summaries)")
+        table_cols = {c[1] for c in cursor.fetchall()}
+        select_cols = ["conversation_id", "title", "status", "last_modified_time"]
+        if "preview" in table_cols:
+            select_cols.append("preview")
+        if "workspace_uris" in table_cols:
+            select_cols.append("workspace_uris")
         cursor.execute(
-            """
-            SELECT conversation_id, title, status, last_modified_time 
-            FROM conversation_summaries 
-            WHERE title LIKE 'Cycle #%'
+            f"""
+            SELECT {', '.join(select_cols)}
+            FROM conversation_summaries
+            WHERE title LIKE 'Cycle #%' OR title LIKE '[%] Cycle #%'
             """
         )
         rows = list(cursor.fetchall())
@@ -2112,6 +2155,30 @@ def prune_autonomous_cycle_conversations(max_keep: int = 5) -> int:
 
     if not rows:
         return 0
+
+    # Extraire les correspondances uniques (workspace -> job_id, label -> job_id) depuis jobs.json
+    ws_to_job_id: dict[str, str] = {}
+    label_to_job_id: dict[str, str] = {}
+    try:
+        from app.services.cron_store import derive_short_cron_label, load_jobs
+
+        jobs = load_jobs().get("jobs", [])
+        ws_counts: dict[str, list[str]] = {}
+        lbl_counts: dict[str, list[str]] = {}
+        for j in jobs:
+            jid = str(j.get("id") or "").strip()
+            if not jid:
+                continue
+            ws_norm = _normalize_workspace_key(j.get("workspace"))
+            if ws_norm:
+                ws_counts.setdefault(ws_norm, []).append(jid)
+            lbl = derive_short_cron_label(str(j.get("name") or jid), j.get("workspace"), jid).lower()
+            if lbl:
+                lbl_counts.setdefault(lbl, []).append(jid)
+        ws_to_job_id = {k: v[0] for k, v in ws_counts.items() if len(v) == 1}
+        label_to_job_id = {k: v[0] for k, v in lbl_counts.items() if len(v) == 1}
+    except Exception:
+        pass
 
     # Extraire les sessions actives pour ne jamais les supprimer
     active_cids = set()
@@ -2128,26 +2195,88 @@ def prune_autonomous_cycle_conversations(max_keep: int = 5) -> int:
         except Exception:
             pass
 
+    def _row_val(r: Any, key: str, idx: int | None = None) -> Any:
+        if isinstance(r, dict):
+            return r.get(key)
+        try:
+            return r[key]
+        except Exception:
+            if idx is not None:
+                try:
+                    return r[idx]
+                except Exception:
+                    return None
+            return None
+
+    def _resolve_cron_bucket(r: Any) -> str:
+        cid_val = str(_row_val(r, "conversation_id", 0) or "")
+        title_val = str(_row_val(r, "title", 1) or "").strip()
+        preview_val = str(_row_val(r, "preview") or "")
+        ws_val = _row_val(r, "workspace_uris")
+
+        # 1. Tag CRON:<id> explicite dans la preview
+        for src in (preview_val,):
+            m_cycle = _AUTONOMOUS_CYCLE_RE.search(src)
+            if m_cycle and m_cycle.lastindex and m_cycle.lastindex >= 2 and m_cycle.group(2):
+                return f"cron:{m_cycle.group(2).strip()}"
+            m_tag = _CRON_TAG_RE.search(src)
+            if m_tag and m_tag.group(1):
+                return f"cron:{m_tag.group(1).strip()}"
+
+        # 2. Préfixe [<Label>] dans le titre
+        title_lbl_m = re.match(r'^\[([^\]]+)\]\s+Cycle\s*#', title_val, re.IGNORECASE)
+        if title_lbl_m:
+            lbl_norm = title_lbl_m.group(1).strip().lower()
+            if lbl_norm in label_to_job_id:
+                return f"cron:{label_to_job_id[lbl_norm]}"
+            return f"label:{lbl_norm}"
+
+        # 3. Workspace URI unique associé à un cron connu
+        ws_norm = _normalize_workspace_key(ws_val)
+        if ws_norm:
+            if ws_norm in ws_to_job_id:
+                return f"cron:{ws_to_job_id[ws_norm]}"
+            return f"ws:{ws_norm}"
+
+        # 4. Transcript initial si aucun discriminant SQLite n'est disponible
+        if cid_val:
+            first_prompt = _read_first_user_prompt_from_transcript(cid_val)
+            if first_prompt:
+                m_cycle = _AUTONOMOUS_CYCLE_RE.search(first_prompt)
+                if m_cycle and m_cycle.lastindex and m_cycle.lastindex >= 2 and m_cycle.group(2):
+                    return f"cron:{m_cycle.group(2).strip()}"
+                m_tag = _CRON_TAG_RE.search(first_prompt)
+                if m_tag and m_tag.group(1):
+                    return f"cron:{m_tag.group(1).strip()}"
+
+        return "legacy:default"
+
     # Trier par numéro de cycle extrait (décroissant), avec repli sur la date
     def _cycle_sort_key(r: Any) -> tuple[int, str]:
-        t = str(r["title"] or "")
+        t = str(_row_val(r, "title", 1) or "")
         m = re.search(r"Cycle #(\d+)", t)
         if not m:
-            cid_val = str(r["conversation_id"] or "")
+            cid_val = str(_row_val(r, "conversation_id", 0) or "")
             if cid_val:
                 prompt = _read_first_user_prompt_from_transcript(cid_val)
                 m = re.search(r"Cycle #(\d+)", prompt, re.IGNORECASE)
         c_num = int(m.group(1)) if m else 0
-        return (c_num, str(r["last_modified_time"] or ""))
+        return (c_num, str(_row_val(r, "last_modified_time", 3) or ""))
 
-    rows.sort(key=_cycle_sort_key, reverse=True)
+    grouped_rows: dict[str, list[Any]] = {}
+    for r in rows:
+        bucket = _resolve_cron_bucket(r)
+        grouped_rows.setdefault(bucket, []).append(r)
 
     deleted_count = 0
-    if len(rows) > max_keep:
-        to_delete = rows[max_keep:]
+    for bucket, group_rows in grouped_rows.items():
+        group_rows.sort(key=_cycle_sort_key, reverse=True)
+        if len(group_rows) <= max_keep:
+            continue
+        to_delete = group_rows[max_keep:]
         for r in to_delete:
-            cid = r["conversation_id"]
-            status_val = str(r["status"] or "").lower()
+            cid = _row_val(r, "conversation_id", 0)
+            status_val = str(_row_val(r, "status", 2) or "").lower()
             # Ne JAMAIS supprimer une session en cours d'exécution
             if cid in active_cids or "running" in status_val or (presence_dir / f"{cid}.lock").exists():
                 continue
@@ -2155,9 +2284,9 @@ def prune_autonomous_cycle_conversations(max_keep: int = 5) -> int:
                 if delete_conversation(cid):
                     deleted_count += 1
             except Exception as e:
-                logger.warning(f"Failed to delete old cycle conversation {cid}: {e}")
-        if deleted_count > 0:
-            logger.info(f"[Prune] Supprimé {deleted_count} anciennes conversations de cycles (conservé {max_keep}).")
+                logger.warning(f"Failed to delete old cycle conversation {cid} (bucket={bucket}): {e}")
+    if deleted_count > 0:
+        logger.info(f"[Prune] Supprimé {deleted_count} anciennes conversations de cycles (conservé max {max_keep} par cron).")
     return deleted_count
 
 def update_conversation_title(conversation_id: str, new_title: str) -> bool:
@@ -2234,7 +2363,7 @@ def reconcile_missing_titles(limit: int = 500, conn: Any = None) -> int:
         query_sql = f"""
             SELECT conversation_id, title, preview{', workspace_uris' if has_ws else ''}
             FROM conversation_summaries
-            WHERE title IS NULL OR title = '' OR title = 'Nouvelle session' OR title = 'New session' OR title LIKE 'Cycle #%'
+            WHERE title IS NULL OR title = '' OR title = 'Nouvelle session' OR title = 'New session' OR title LIKE 'Cycle #%' OR title LIKE '[%] Cycle #%'
             ORDER BY last_modified_time DESC
             LIMIT ?
         """

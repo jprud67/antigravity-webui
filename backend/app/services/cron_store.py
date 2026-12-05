@@ -320,3 +320,47 @@ def compute_next_run(schedule: str | dict[str, Any] | None) -> str | None:
     except Exception as e:
         logger.warning(f"Expression cron invalide '{expr}': {e}")
     return None
+
+
+def derive_short_cron_label(name: str, workspace: str | None = None, job_id: str | None = None) -> str:
+    """Dérive un libellé court et lisible (ex: 'CougaMatch', 'Mailora') pour identifier un cron dans les titres."""
+    raw_name = str(name or "").strip()
+    clean_name = re.sub(r"\s*\([^)]*\)", "", raw_name)
+    clean_name = re.sub(r"[\[\]\|]", " ", clean_name).strip()
+
+    ws_name = ""
+    if workspace and isinstance(workspace, str):
+        ws_clean = re.sub(r'[\[\]"\'\\]', "", workspace).strip()
+        if ws_clean:
+            ws_name = Path(ws_clean).name.strip()
+
+    if ws_name:
+        ws_key = re.sub(r"[^a-z0-9]", "", ws_name.lower())
+        if ws_key:
+            if "—" in clean_name:
+                right = clean_name.split("—", 1)[1].strip()
+                right_key = re.sub(r"[^a-z0-9]", "", right.lower())
+                if right and ws_key in right_key and len(right) <= 24:
+                    return right
+            for tok in re.split(r"\s+", clean_name):
+                tok_clean = tok.strip(" ,;:—-")
+                if re.sub(r"[^a-z0-9]", "", tok_clean.lower()) == ws_key:
+                    return tok_clean
+            return ws_name[:24]
+
+    if "—" in clean_name:
+        candidate = clean_name.split("—", 1)[1].strip()
+    else:
+        candidate = re.sub(
+            r"^(?:D[ée]veloppement|Audit|D[ée]ploiement|Continu|Continues?|Orchestration|Admin|&|,|\s|-)+",
+            "",
+            clean_name,
+            flags=re.IGNORECASE,
+        ).strip()
+
+    if not candidate:
+        candidate = clean_name or str(job_id or "Cron").strip()
+
+    if len(candidate) > 22:
+        candidate = candidate[:22].rstrip(" ,;:-")
+    return candidate or "Cron"
